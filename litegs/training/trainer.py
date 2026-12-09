@@ -67,11 +67,13 @@ def start(lp:arguments.ModelParams,op:arguments.OptimizationParams,pp:arguments.
     #torch parameter
     cluster_origin=None
     cluster_extend=None
+    actived_sh_degree=0
     init_points_num=init_xyz.shape[0]
     if coverage:
-        (xyz,scale,rot,sh_0,sh_rest,opacity), opt, schedular = coverage.initialize(
-            trainingset, norm_radius, init_xyz, init_color, total_epoch)
-        dp, start_epoch = coverage.controller.densify_params, 0
+        (xyz,scale,rot,sh_0,sh_rest,opacity), opt, schedular, resume = coverage.initialize(
+            trainingset, norm_radius, init_xyz, init_color, total_epoch, frames_buffer)
+        start_epoch, actived_sh_degree, (cluster_origin,cluster_extend) = resume
+        dp = coverage.controller.densify_params
     elif start_checkpoint is None:
         init_xyz=torch.tensor(init_xyz,dtype=torch.float32,device='cuda')
         init_color=torch.tensor(init_color,dtype=torch.float32,device='cuda')
@@ -88,9 +90,8 @@ def start(lp:arguments.ModelParams,op:arguments.OptimizationParams,pp:arguments.
         start_epoch=0
     else:
         xyz,scale,rot,sh_0,sh_rest,opacity,start_epoch,opt,schedular=io_manager.load_checkpoint(start_checkpoint)
-    if pp.cluster_size:
+    if pp.cluster_size and cluster_origin is None:
         cluster_origin,cluster_extend=scene.cluster.get_cluster_AABB(xyz,scale.exp(),torch.nn.functional.normalize(rot,dim=0))
-    actived_sh_degree=0
 
     #learnable view matrix
     if op.learnable_viewproj:
@@ -221,7 +222,7 @@ def start(lp:arguments.ModelParams,op:arguments.OptimizationParams,pp:arguments.
         if coverage:
             (xyz,scale,rot,sh_0,sh_rest,opacity), (cluster_origin,cluster_extend) = coverage.finish_epoch(
                 opt, epoch, (xyz,scale,rot,sh_0,sh_rest,opacity), (cluster_origin,cluster_extend),
-                actived_sh_degree, pruning, schedular.last_epoch)
+                actived_sh_degree, pruning, schedular)
         else:
             xyz,scale,rot,sh_0,sh_rest,opacity=density_controller.step(opt,epoch)
         progress_bar.update()  
@@ -246,7 +247,7 @@ def start(lp:arguments.ModelParams,op:arguments.OptimizationParams,pp:arguments.
             if op.learnable_viewproj:
                 torch.save(list(denoised_training_extr.parameters())+[denoised_training_intr],os.path.join(save_path,"viewproj.pth"))
 
-        if epoch in save_checkpoint:
+        if not coverage and epoch in save_checkpoint:
             io_manager.save_checkpoint(lp.model_path,epoch,opt,schedular)
     
     return
