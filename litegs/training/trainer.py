@@ -26,9 +26,12 @@ def __l1_loss(network_output:torch.Tensor, gt:torch.Tensor)->torch.Tensor:
 def start(lp:arguments.ModelParams,op:arguments.OptimizationParams,pp:arguments.PipelineParams,dp:arguments.DensifyParams,
           test_epochs=[],save_ply=[],save_checkpoint=[],start_checkpoint:str=None):
     
-    cameras_info:dict[int,data.CameraInfo]=None
-    camera_frames:list[data.ImageFrame]=None
-    cameras_info,camera_frames,init_xyz,init_color=io_manager.load_colmap_result(lp.source_path,lp.images)#lp.sh_degree,lp.resolution
+    coverage = None
+    if getattr(dp, "tailor", False):
+        from .coverage_training import CoverageTraining
+        coverage = CoverageTraining(lp, op, pp, dp, save_checkpoint, start_checkpoint)
+    load_scene = coverage.load_scene if coverage else io_manager.load_colmap_result
+    cameras_info,camera_frames,init_xyz,init_color=load_scene(lp.source_path,lp.images)
 
     #preload
     for camera_frame in camera_frames:
@@ -47,20 +50,29 @@ def start(lp:arguments.ModelParams,op:arguments.OptimizationParams,pp:arguments.
     else:
         training_frames=camera_frames
         test_frames=None
+    if coverage:
+        coverage.measure(training_frames, test_frames)
     trainingset=data.CameraFrameDataset(cameras_info,training_frames,lp.resolution,pp.device_preload)
-    train_loader = DataLoader(trainingset, batch_size=1,shuffle=True,pin_memory=not pp.device_preload)
+    train_loader = DataLoader(trainingset, batch_size=1,shuffle=True,pin_memory=not pp.device_preload,
+                              generator=coverage.generator if coverage else None)
     test_loader=None
     if lp.eval:
         testset=data.CameraFrameDataset(cameras_info,test_frames,lp.resolution,pp.device_preload)
-        test_loader = DataLoader(testset, batch_size=1,shuffle=False,pin_memory=not pp.device_preload)
+        test_loader = DataLoader(testset, batch_size=1,shuffle=False,pin_memory=not pp.device_preload,
+                                 generator=coverage.eval_generator if coverage else None)
     norm_trans,norm_radius=trainingset.get_norm()
     frames_buffer=data.FramesBuffer(trainingset)
+    total_epoch=int(op.iterations/len(trainingset))
 
     #torch parameter
     cluster_origin=None
     cluster_extend=None
     init_points_num=init_xyz.shape[0]
-    if start_checkpoint is None:
+    if coverage:
+        (xyz,scale,rot,sh_0,sh_rest,opacity), opt, schedular = coverage.initialize(
+            trainingset, norm_radius, init_xyz, init_color, total_epoch)
+        dp, start_epoch = coverage.controller.densify_params, 0
+    elif start_checkpoint is None:
         init_xyz=torch.tensor(init_xyz,dtype=torch.float32,device='cuda')
         init_color=torch.tensor(init_color,dtype=torch.float32,device='cuda')
         xyz,scale,rot,sh_0,sh_rest,opacity=scene.create_gaussians(init_xyz,init_color,lp.sh_degree)
@@ -90,11 +102,14 @@ def start(lp:arguments.ModelParams,op:arguments.OptimizationParams,pp:arguments.
         proj_opt=torch.optim.Adam([denoised_training_intr,],lr=1e-5)
 
     #init
-    total_epoch=int(op.iterations/len(trainingset))
     if dp.densify_until<0:
         dp.densify_until=int(total_epoch*0.8/dp.opacity_reset_interval)*dp.opacity_reset_interval+1
-    density_controller=densify.DensityControllerTamingGS(norm_radius,dp,pp.cluster_size>0,init_points_num)
-    StatisticsHelperInst.reset(xyz.shape[-2],xyz.shape[-1],density_controller.is_densify_actived)
+    if coverage:
+        collect_statistics = coverage.controller.needs_statistics
+    else:
+        density_controller=densify.DensityControllerTamingGS(norm_radius,dp,pp.cluster_size>0,init_points_num)
+        collect_statistics = density_controller.is_densify_actived
+    StatisticsHelperInst.reset(xyz.shape[-2],xyz.shape[-1],collect_statistics)
     progress_bar = tqdm(range(start_epoch, total_epoch), desc="Training progress")
     progress_bar.update(0)
 
@@ -106,6 +121,7 @@ def start(lp:arguments.ModelParams,op:arguments.OptimizationParams,pp:arguments.
                 cluster_origin,cluster_extend=scene.cluster.get_cluster_AABB(xyz,scale.exp(),torch.nn.functional.normalize(rot,dim=0))
             if actived_sh_degree<lp.sh_degree:
                 actived_sh_degree=min(int(epoch/5),lp.sh_degree)
+        pruning = coverage.pruning_scores(epoch, opacity) if coverage else None
         torch.cuda.synchronize()
         with StatisticsHelperInst.try_start(epoch):
             for view_matrix,proj_matrix,frustumplane,gt_image,idx_tensor in train_loader:
@@ -139,7 +155,8 @@ def start(lp:arguments.ModelParams,op:arguments.OptimizationParams,pp:arguments.
                     view_matrix,proj_matrix,
                     culled_xyz,culled_scale,culled_rot,culled_color,culled_opacity,
                     valid_length,frames_buffer.feedback_binning_allocate_size,idx_tensor,
-                    actived_sh_degree,gt_image.shape[2:],pp
+                    actived_sh_degree,gt_image.shape[2:],pp,
+                    pruning_score=pruning.for_view(visible_chunkid, visible_chunks_num) if pruning else None
                 )
                 
                 loss=fused_ssim.fused_l1_ssim_loss(img,gt_image)
@@ -169,7 +186,7 @@ def start(lp:arguments.ModelParams,op:arguments.OptimizationParams,pp:arguments.
                 if pp.cluster_size:
                     _cluster_origin,_cluster_extend=scene.cluster.get_cluster_AABB(xyz,scale.exp(),torch.nn.functional.normalize(rot,dim=0))
                 psnr_metrics=psnr.PeakSignalNoiseRatio(data_range=(0.0,1.0)).cuda()
-                loaders={"Trainingset":train_loader}
+                loaders={"Trainingset":coverage.evaluation_loader if coverage else train_loader}
                 if lp.eval:
                     loaders["Testset"]=test_loader
                 for name,loader in loaders.items():
@@ -201,7 +218,12 @@ def start(lp:arguments.ModelParams,op:arguments.OptimizationParams,pp:arguments.
                         psnr_list.append(psnr_metrics(img,gt_image).unsqueeze(0))
                     tqdm.write("\n[EPOCH {}] {} Evaluating: PSNR {}".format(epoch,name,torch.concat(psnr_list,dim=0).mean()))
 
-        xyz,scale,rot,sh_0,sh_rest,opacity=density_controller.step(opt,epoch)
+        if coverage:
+            (xyz,scale,rot,sh_0,sh_rest,opacity), (cluster_origin,cluster_extend) = coverage.finish_epoch(
+                opt, epoch, (xyz,scale,rot,sh_0,sh_rest,opacity), (cluster_origin,cluster_extend),
+                actived_sh_degree, pruning, schedular.last_epoch)
+        else:
+            xyz,scale,rot,sh_0,sh_rest,opacity=density_controller.step(opt,epoch)
         progress_bar.update()  
 
         if epoch in save_ply or epoch==total_epoch-1:

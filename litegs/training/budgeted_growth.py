@@ -40,7 +40,7 @@ class BudgetedGrowthController(DensityControllerTamingGS):
         if initial_count <= 0 or exploration_cap <= 0:
             raise ValueError("Budgeted growth needs a positive initial count and exploration cap")
         if total_epochs < 5:
-            raise ValueError("Budgeted growth needs at least five complete training epochs")
+            raise ValueError("Increase --iterations to allow at least five complete training epochs")
 
         params = DensifyParams.get_class_default_obj()
         params.target_primitives = exploration_cap
@@ -55,7 +55,7 @@ class BudgetedGrowthController(DensityControllerTamingGS):
         opacity_cycles = int(total_epochs * 0.8 / params.opacity_reset_interval)
         params.densify_until = opacity_cycles * params.opacity_reset_interval + 1
         if not params.densify_from < params.densify_until < total_epochs - 1:
-            raise ValueError("Too few complete epochs for growth, consolidation and refinement")
+            raise ValueError("Increase --iterations to allow complete epochs for growth, consolidation and refinement")
 
         self.soft_prune_from = max(params.densify_from + 1, round(13 * scale))
         # Soft pruning must fall on both the reference five-epoch grid and the scaled grid.
@@ -65,6 +65,9 @@ class BudgetedGrowthController(DensityControllerTamingGS):
     def is_soft_prune_epoch(self, epoch: int) -> bool:
         return (self.is_densify_actived(epoch) and epoch >= self.soft_prune_from
                 and epoch % self.soft_prune_interval == 0)
+
+    def needs_statistics(self, epoch: int) -> bool:
+        return self.is_densify_actived(epoch) or epoch == self.densify_params.densify_until
 
     def is_opacity_epoch(self, epoch: int) -> bool:
         params = self.densify_params
@@ -133,6 +136,6 @@ class BudgetedGrowthController(DensityControllerTamingGS):
         parameters = self._get_params_from_optimizer(optimizer)
         if grow or decay:
             xyz = parameters[0]
-            StatisticsHelperInst.reset(xyz.size(-2), xyz.size(-1), self.is_densify_actived)
+            StatisticsHelperInst.reset(xyz.size(-2), xyz.size(-1), self.needs_statistics)
             torch.cuda.empty_cache()
         return parameters
