@@ -97,10 +97,12 @@ def _validate_split(path, registered, training, test):
         raise ValueError("The split needs training views and, with --eval, held-out views")
     frames = training if test is None else [*training, *test]
     selected = {f.id: (f.camera_id, f.name) for f in frames}
-    if (selected != registered or len(frames) != len(registered)
-            or len({f.name for f in frames}) != len(frames)):
-        raise ValueError("The split must assign each uniquely named COLMAP frame exactly once")
+    if (len(selected) != len(frames) or len({f.name for f in frames}) != len(frames)
+            or not selected.items() <= registered.items()):
+        raise ValueError("The split must select distinct registered COLMAP frames with unique names")
     if test is None or not path.is_file():
+        if len(selected) != len(registered):
+            raise ValueError("The default split must include every registered COLMAP frame")
         return
     split = json.loads(path.read_text(encoding="utf-8"))
     for key, group in (("train", training), ("test", test)):

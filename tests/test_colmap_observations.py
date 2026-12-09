@@ -179,11 +179,12 @@ class ColmapObservationsTest(unittest.TestCase):
             write_scene(root, False)
             scene = ObservationScene(root, "images")
             frames = scene.frames
-            split = {"train": ["c.png", "a.png"], "test": ["z.png", "b é.png"]}
+            split = {"train": ["c.png", "a.png"], "test": ["z.png"]}
             (root / "train_test_split.json").write_text(json.dumps(split))
-            train, test = [frames[0], frames[2]], [frames[1], frames[3]]
+            train, test = [frames[0], frames[2]], [frames[3]]
             obs = scene.training_observations(train, test, 2)
             self.assertEqual([v.image_id for v in obs.views], [42, 11])
+            self.assertEqual([v.point_rows.tolist() for v in obs.views], [[1], [0]])
             reversed_obs = scene.training_observations(train[::-1], test, 2)
             self.assertEqual([v.image_id for v in reversed_obs.views], [11, 42])
 
@@ -212,7 +213,7 @@ class ColmapObservationsTest(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "split"):
                         scene.training_observations(frames[1:], frames[:1], 2)
             (root / "train_test_split.json").unlink()
-            for train, test in (([], frames), (frames, []), (frames[1:], None),
+            for train, test in (([], frames), (frames, []), (frames[1:], None), (frames[2:], frames[:1]),
                                 (frames[1:], [frames[1]])):
                 with self.subTest(train=train, test=test), self.assertRaisesRegex(ValueError, "split"):
                     scene.training_observations(train, test, 2)
