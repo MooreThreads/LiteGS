@@ -107,6 +107,18 @@ class BudgetedGrowthTest(unittest.TestCase):
         for old, new in zip(params, result):
             torch.testing.assert_close(new, old)
 
+    def test_zero_weights_skip_growth_and_soft_pruning(self):
+        controller = BudgetedGrowthController(1000, 16, 90, 150, clustered=True)
+        for epoch, opacity in ((5, 0.5), (15, 0.5), (20, 0.25)):
+            with self.subTest(epoch=epoch):
+                opt, params = growth_fixture(16, 4)
+                StatisticsHelperInst.mean_and_std["fragment_err"].square_sum.zero_()
+                result = controller.step(opt, epoch, params[-1].new_zeros(16))
+                self.assertTrue(all(old is new for old, new in zip(params, result)))
+                torch.testing.assert_close(result[-1].sigmoid(), torch.full_like(result[-1], opacity))
+                self.assertEqual(len(opt.state), 0 if epoch == 20 else len(params))
+                self.assertIsNone(StatisticsHelperInst.get_var("fragment_err"))
+
     def test_opacity_clock_and_end_of_growth(self):
         opt, params = growth_fixture(8, 4)
         with torch.no_grad():
@@ -140,6 +152,7 @@ class BudgetedGrowthTest(unittest.TestCase):
 
     def test_sampling_above_multinomial_limit(self):
         weights = torch.zeros(2**24 + 1, device="cuda")
+        self.assertEqual(_weighted_sample(weights, 8).numel(), 0)
         weights[-8:] = 1
         selected = _weighted_sample(weights, 8)
         self.assertEqual(selected.sort().values.tolist(), list(range(weights.numel() - 8, weights.numel())))

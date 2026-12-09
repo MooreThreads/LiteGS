@@ -300,7 +300,7 @@ class DensityControllerTamingGS(DensityControllerOfficial):
     
     @torch.no_grad()
     def split_and_clone(self,optimizer:torch.optim.Optimizer,epoch:int):
-        
+        """Return whether parents were sampled, even if the children fill less than one chunk."""
         xyz,scale,rot,sh_0,sh_rest,opacity=self._get_params_from_optimizer(optimizer)
         if self.bCluster:
             chunk_size=xyz.shape[-1]
@@ -310,6 +310,8 @@ class DensityControllerTamingGS(DensityControllerOfficial):
 
         score=self.get_score(xyz,scale,rot,sh_0,sh_rest,opacity)
         densify_index = self._sample_parents(score, cur_target_count, scale, opacity, epoch)
+        if densify_index.numel() == 0:
+            return False
         clone_index=densify_index[(scale[:,densify_index].exp().max(dim=0).values <= self.percent_dense*self.screen_extent)]
         split_index=densify_index[(scale[:,densify_index].exp().max(dim=0).values > self.percent_dense*self.screen_extent)]
 
@@ -364,5 +366,4 @@ class DensityControllerTamingGS(DensityControllerOfficial):
         
         #print("\n#clone:{0} #split:{1} #points:{2}".format(clone_index.sum().cpu(),split_index.sum().cpu(),xyz.shape[-1]+append_xyz.shape[-1]*append_xyz.shape[-2]))
         self._cat_tensors_to_optimizer(dict_clone,optimizer)
-        return
-    
+        return True

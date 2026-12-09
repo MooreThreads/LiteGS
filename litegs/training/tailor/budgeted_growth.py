@@ -24,6 +24,8 @@ def make_growth_optimizer(parameters, scene_extent, optimization, pipeline):
 
 
 def _weighted_sample(weights, count):
+    if not weights.any():
+        return weights.new_empty((0,), dtype=torch.long)
     if weights.numel() <= 2**24:
         return torch.multinomial(weights, count, replacement=False)
     # Above the multinomial category limit, Gumbel top-k samples without replacement.
@@ -125,8 +127,8 @@ class BudgetedGrowthController(DensityControllerTamingGS):
             if self.is_soft_prune_epoch(epoch):
                 opacity = self._get_params_from_optimizer(optimizer)[-1]
                 keep = self._parent_keep_mask(scores, opacity)
-            self.split_and_clone(optimizer, epoch)
-            if keep is not None:
+            sampled_parents = self.split_and_clone(optimizer, epoch)
+            if sampled_parents and keep is not None:
                 # The scores address the old order. Every appended child survives this prune.
                 opacity = self._get_params_from_optimizer(optimizer)[-1]
                 children = keep.new_ones(opacity.numel() - keep.numel())
