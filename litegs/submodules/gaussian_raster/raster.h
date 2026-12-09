@@ -31,6 +31,7 @@ std::vector<at::Tensor> rasterize_forward_packed(
     bool enable_depth
 );
 
+template<bool collect_pruning_score = false>
 std::vector<at::Tensor> rasterize_backward(
     at::Tensor sorted_points,
     at::Tensor start_index,

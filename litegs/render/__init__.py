@@ -8,6 +8,9 @@ from ..utils.statistic_helper import StatisticsHelperInst,StatisticsHelper
 from .. import arguments
 from .. import scene
 
+if typing.TYPE_CHECKING:
+    from .pruning_score import PruningScore
+
 def render_preprocess(cluster_origin:torch.Tensor|None,cluster_extend:torch.Tensor|None,frustumplane:torch.Tensor,view_matrix:torch.Tensor,
                       xyz:torch.Tensor,scale:torch.Tensor,rot:torch.Tensor,sh_0:torch.Tensor,sh_rest:torch.Tensor,opacity:torch.Tensor,
                       feedback_buffer:torch.Tensor|None,idx_tensor:torch.Tensor|None,
@@ -21,6 +24,9 @@ def render_preprocess(cluster_origin:torch.Tensor|None,cluster_extend:torch.Tens
             cluster_origin,cluster_extend=scene.cluster.get_cluster_AABB(xyz,scale.exp(),torch.nn.functional.normalize(rot,dim=0))
 
         visibility,visible_chunks_num,visible_chunkid=utils.wrapper.litegs_fused.frustum_culling_aabb(cluster_origin,cluster_extend,frustumplane,feedback_buffer,idx_tensor)
+        if visible_chunkid.numel() == 0:
+            # The activation kernel needs one launch slot. Its device-side valid count stays zero.
+            visible_chunkid = visible_chunkid.new_zeros(1)
         if StatisticsHelperInst.bStart:
             StatisticsHelperInst.set_compact_mask(visible_chunkid,visible_chunks_num)
         culled_xyz,culled_scale,culled_rot,color,culled_opacity=utils.wrapper.CullCompactActivateWithSparseGrad.apply(
@@ -50,7 +56,8 @@ def render_preprocess(cluster_origin:torch.Tensor|None,cluster_extend:torch.Tens
 def render(view_matrix:torch.Tensor,proj_matrix:torch.Tensor,
            xyz:torch.Tensor,scale:torch.Tensor,rot:torch.Tensor,color:torch.Tensor,opacity:torch.Tensor,
            valid_length:torch.Tensor|None,feedback_binning_allocate_size:torch.Tensor|None,idx_tensor:torch.Tensor|None,
-           actived_sh_degree:int,output_shape:tuple[int,int],pp:arguments.PipelineParams)->tuple[torch.Tensor,torch.Tensor,torch.Tensor,torch.Tensor,torch.Tensor]:
+           actived_sh_degree:int,output_shape:tuple[int,int],pp:arguments.PipelineParams,
+           *, pruning_score: "PruningScore | None" = None)->tuple[torch.Tensor,torch.Tensor,torch.Tensor,torch.Tensor,torch.Tensor]:
 
     #gs projection
     nvtx.range_push("Proj")
@@ -78,7 +85,7 @@ def render(view_matrix:torch.Tensor,proj_matrix:torch.Tensor,
     except:
         pass
     img,transmitance,depth,normal,lst_contributor=utils.wrapper.GaussiansRasterFunc.apply(sorted_pointId,tile_start_index,ndc_pos,inv_cov2d,color,opacity,tiles,
-                                            output_shape[0],output_shape[1],pp.tile_size[0],pp.tile_size[1],pp.enable_transmitance,pp.enable_depth)
+                                            output_shape[0],output_shape[1],pp.tile_size[0],pp.tile_size[1],pp.enable_transmitance,pp.enable_depth,pruning_score)
     
     if StatisticsHelperInst.bStart:
         StatisticsHelperInst.update_tile_blend_count(lst_contributor,pp.tile_size[0],pp.tile_size[1])

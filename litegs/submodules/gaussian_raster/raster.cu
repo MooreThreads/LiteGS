@@ -714,7 +714,19 @@ struct BackwardRegisterBuffer
 };
 
 
-template <int tile_size_y, int tile_size_x,bool enable_statistic, bool enable_trans_grad, bool enable_depth_grad>
+__device__ __forceinline__ float projected_opacity_score(const RGBA16x2& color, const BackwardRegisterBuffer& suffix)
+{
+    // Project the RGB derivative before squaring. Weight by primitive opacity, independent of the pixel footprint.
+    half2 projected = half2(0, 0);
+    projected += (color.r - suffix.r) * suffix.t;
+    projected += (color.g - suffix.g) * suffix.t;
+    projected += (color.b - suffix.b) * suffix.t;
+    float x = __half2float(projected.x), y = __half2float(projected.y);
+    float opacity = __half2float(color.a.x);
+    return (opacity * opacity) * (x * x + y * y);
+}
+
+template <int tile_size_y, int tile_size_x,bool enable_statistic, bool enable_trans_grad, bool enable_depth_grad, bool collect_pruning_score>
 __global__ void raster_backward_kernel(
     const torch::PackedTensorAccessor32<int32_t, 2, torch::RestrictPtrTraits> sorted_points,    //[batch,tile]  p.s. tile_id 0 is invalid!
     const torch::PackedTensorAccessor32<int32_t, 2, torch::RestrictPtrTraits> start_index,    //[batch,tile]  p.s. tile_id 0 is invalid!
@@ -728,7 +740,8 @@ __global__ void raster_backward_kernel(
     PackedGrad* __restrict__ packed_grad,         //[batch,point_num,9]
     torch::PackedTensorAccessor32<float, 3, torch::RestrictPtrTraits> out_err_sum,  //[batch,1,point_num]
     torch::PackedTensorAccessor32<float, 3, torch::RestrictPtrTraits> out_err_square_sum,  //[batch,1,point_num]
-    int tiles_num_x, int img_h, int img_w,int pointsnum)
+    int tiles_num_x, int img_h, int img_w,int pointsnum,
+    float* __restrict__ pruning_scores)
 {
     constexpr int VECTOR_SIZE = 2;
     constexpr int PIXELS_PER_THREAD = (tile_size_x * tile_size_y) / (32 * VECTOR_SIZE);//half2: 32 pixel per warp->64 pixel per warp
@@ -847,6 +860,7 @@ __global__ void raster_backward_kernel(
                 float grad_bxcy = 0;
                 float grad_neg_half_c = 0;
                 float grad_basic = 0;
+                float score = 0.0f;
                 #pragma unroll
                 for (int i = 0; i < PIXELS_PER_THREAD; i++)
                 {
@@ -883,6 +897,8 @@ __global__ void raster_backward_kernel(
                         d_alpha += (point_color_x2.r - reg_buffer[i].r) * reg_buffer[i].t * shared_img_grad[0][i][threadIdx.y * blockDim.x + threadIdx.x];
                         d_alpha += (point_color_x2.g - reg_buffer[i].g) * reg_buffer[i].t * shared_img_grad[1][i][threadIdx.y * blockDim.x + threadIdx.x];
                         d_alpha += (point_color_x2.b - reg_buffer[i].b) * reg_buffer[i].t * shared_img_grad[2][i][threadIdx.y * blockDim.x + threadIdx.x];
+                        if constexpr (collect_pruning_score)
+                            score += projected_opacity_score(point_color_x2, reg_buffer[i]);
                         reg_buffer[i].r += alpha * (point_color_x2.r - reg_buffer[i].r);//0-256
                         reg_buffer[i].g += alpha * (point_color_x2.g - reg_buffer[i].g);
                         reg_buffer[i].b += alpha * (point_color_x2.b - reg_buffer[i].b);
@@ -909,6 +925,14 @@ __global__ void raster_backward_kernel(
                     }
                 }
                 
+                if constexpr (collect_pruning_score)
+                {
+                    score *= INV_SCALER * INV_SCALER;
+                    warp_reduce_sum<float, false>(score);
+                    if (threadIdx.x == 0)
+                        atomicAdd(&pruning_scores[batch_id * pointsnum + point_id], score);
+                }
+
                 PackedGrad* grad_addr = packed_grad + point_id;
                 //unsigned mask = __ballot_sync(0xffffffff, grad_opacity!=0);
                 if (tile_any(grad_a.x!=half(0)|| grad_a.y!=half(0)))
@@ -1016,10 +1040,10 @@ d_depth_img.packed_accessor32<float, 4, torch::RestrictPtrTraits>(),\
 reinterpret_cast<PackedGrad*>(packed_grad.data_ptr<float>()),\
 err_sum.packed_accessor32<float, 3, torch::RestrictPtrTraits >(),\
 err_square_sum.packed_accessor32<float, 3, torch::RestrictPtrTraits >(),\
-tilesnum_x, img_h, img_w, packed_params.size(1)
+tilesnum_x, img_h, img_w, packed_params.size(1), score_data
 
 #define LAUNCH_RASTER_BACKWARD_KERNEL(TILE_H, TILE_W, STATISTIC, TRANS, DEPTH) \
-    raster_backward_kernel<TILE_H, TILE_W, STATISTIC, TRANS, DEPTH><<<Block3d, Thread3d>>> (RASTER_BACKWARD_PARAMS);
+    raster_backward_kernel<TILE_H, TILE_W, STATISTIC, TRANS, DEPTH, collect_pruning_score><<<Block3d, Thread3d>>> (RASTER_BACKWARD_PARAMS);
 
 #define DISPATCH_RASTER_BACKWARD_KERNEL(STATISTIC, TRANS, DEPTH) \
     if (tile_h == 8 && tile_w == 16) { \
@@ -1032,6 +1056,7 @@ tilesnum_x, img_h, img_w, packed_params.size(1)
         LAUNCH_RASTER_BACKWARD_KERNEL(8, 8, STATISTIC, TRANS, DEPTH); }
 
 
+template<bool collect_pruning_score>
 std::vector<at::Tensor> rasterize_backward(
     at::Tensor sorted_points,
     at::Tensor start_index,
@@ -1099,6 +1124,13 @@ std::vector<at::Tensor> rasterize_backward(
     at::Tensor packed_grad = torch::zeros({ batch_num,points_num,sizeof(PackedGrad)/sizeof(float)}, packed_params.options());
     at::Tensor err_square_sum = torch::zeros({ batch_num,1,points_num }, packed_params.options());
     at::Tensor err_sum = torch::zeros({ batch_num,1,points_num }, packed_params.options());
+    at::Tensor pruning_scores;
+    float* score_data = nullptr;
+    if constexpr (collect_pruning_score)
+    {
+        pruning_scores = torch::zeros({batch_num, points_num}, packed_params.options());
+        score_data = pruning_scores.data_ptr<float>();
+    }
     
     int tiles_per_block = 4;
     dim3 Block3d(std::ceil(render_tile_num / float(tiles_per_block)), viewsnum, 1);
@@ -1151,5 +1183,10 @@ std::vector<at::Tensor> rasterize_backward(
         d_opacity.packed_accessor32<float, 2, torch::RestrictPtrTraits >());
     CUDA_CHECK_ERRORS;
 
+    if constexpr (collect_pruning_score)
+        return {d_ndc, d_cov2d_inv, d_color, d_opacity, err_sum, err_square_sum, pruning_scores};
     return { d_ndc ,d_cov2d_inv ,d_color,d_opacity,err_sum,err_square_sum };
 }
+
+template decltype(rasterize_backward<false>) rasterize_backward<false>;
+template decltype(rasterize_backward<true>) rasterize_backward<true>;
