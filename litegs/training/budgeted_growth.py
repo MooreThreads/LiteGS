@@ -6,9 +6,11 @@ import math
 import torch
 
 from ..arguments import DensifyParams
+from ..scene import cluster
 from ..utils.statistic_helper import StatisticsHelperInst
 from .densify import DensityControllerTamingGS
 from .optimizer import get_optimizer
+from .primitive_selection import select_primitives
 
 
 _SOFT_KEEP_RATIO = 0.60
@@ -71,6 +73,23 @@ class BudgetedGrowthController(DensityControllerTamingGS):
     def is_reorder_epoch(self, epoch: int) -> bool:
         """Spatial reordering starts one epoch out of phase and continues through refinement."""
         return (epoch - 1) % self.densify_params.densification_interval == 0
+
+    @torch.no_grad()
+    def select_for_refinement(self, optimizer, scores: torch.Tensor, threshold_scale: float = 1.0):
+        """Apply the frozen scores in teacher order and rebuild the retained model's bounds."""
+        parameters = self._get_params_from_optimizer(optimizer)
+        if not self.bCluster or parameters[0].size(-1) != 128:
+            raise ValueError("Refinement selection requires 128-wide primitive chunks")
+        if scores.numel() != parameters[-1].numel():
+            raise ValueError("Expected one RGB score per teacher primitive")
+        selection = select_primitives(scores, threshold_scale)
+        if selection.retained_count < scores.numel():
+            self._prune_optimizer(selection.keep_mask.to(parameters[0].device), optimizer)
+            parameters = self._get_params_from_optimizer(optimizer)
+        xyz, scale, rot = parameters[:3]
+        bounds = cluster.get_cluster_AABB(xyz, scale.exp(), torch.nn.functional.normalize(rot, dim=0))
+        StatisticsHelperInst.reset(xyz.size(-2), xyz.size(-1), lambda epoch: False)
+        return parameters, bounds, selection
 
     def _sample_parents(self, score, target_count, scale, opacity, epoch):
         population = score.numel()

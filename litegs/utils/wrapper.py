@@ -722,7 +722,7 @@ class Binning(BaseWrapper):
     def __binning_fused(
         ndc:torch.Tensor,view_depth:torch.Tensor,inv_cov2d:torch.Tensor,opacity:torch.Tensor,
         valid_length:torch.Tensor|None,feedback_binning_allocate_size:torch.Tensor|None,idx_tensor:torch.Tensor|None,
-        img_pixel_shape:tuple[int,int],tile_size:tuple[int,int]
+        img_pixel_shape:tuple[int,int],tile_size:tuple[int,int], *, collect_statistics:bool=True
     ):
         
         img_tile_shape=(int(math.ceil(img_pixel_shape[0]/float(tile_size[0]))),int(math.ceil(img_pixel_shape[1]/float(tile_size[1]))))
@@ -736,7 +736,7 @@ class Binning(BaseWrapper):
         b_visible=(allocate_size!=0)
 
         #allocate
-        if StatisticsHelperInst.bStart:
+        if collect_statistics and StatisticsHelperInst.bStart:
             StatisticsHelperInst.update_visible_count(b_visible)
 
         #sort by depth

@@ -72,7 +72,7 @@ class DensityControllerBase:
     def _prune_optimizer(self,valid_mask:torch.Tensor,optimizer:torch.optim.Optimizer):
         for group in optimizer.param_groups:
             stored_state = optimizer.state.get(group['params'][0], None)
-            if stored_state is not None:
+            if stored_state:
                 if self.bCluster:
                     chunk_size=stored_state["exp_avg"].shape[-1]
                     uncluster_avg,uncluster_avg_sq=cluster.uncluster(stored_state["exp_avg"],stored_state["exp_avg_sq"])
@@ -92,9 +92,10 @@ class DensityControllerBase:
                 new_param,=cluster.cluster_points(chunk_size,uncluster_param)
             else:
                 new_param=group["params"][0][...,valid_mask]
-            optimizer.state.pop(group['params'][0])#pop param
+            optimizer.state.pop(group['params'][0], None)
             group["params"][0]=torch.nn.Parameter(new_param)
-            optimizer.state[group["params"][0]]=stored_state#assign to new param
+            if stored_state is not None:
+                optimizer.state[group["params"][0]]=stored_state
         return
     
 class DensityControllerOfficial(DensityControllerBase):
