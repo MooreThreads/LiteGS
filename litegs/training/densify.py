@@ -290,6 +290,12 @@ class DensityControllerTamingGS(DensityControllerOfficial):
         score=score.squeeze().nan_to_num(0)
         score.clamp_min_(0)
         return score
+
+    def _sample_parents(self, score, target_count, scale, opacity, epoch):
+        count = opacity.shape[-1]
+        prune_num = self.get_prune_mask(opacity.sigmoid(), scale.exp()).sum()
+        budget = min(max(int(target_count - count), 1) + prune_num, count)
+        return torch.multinomial(score, budget, replacement=False)
     
     @torch.no_grad()
     def split_and_clone(self,optimizer:torch.optim.Optimizer,epoch:int):
@@ -299,26 +305,23 @@ class DensityControllerTamingGS(DensityControllerOfficial):
             chunk_size=xyz.shape[-1]
             xyz,scale,rot,sh_0,sh_rest,opacity=cluster.uncluster(xyz,scale,rot,sh_0,sh_rest,opacity)
 
-        prune_num=self.get_prune_mask(opacity.sigmoid(),scale.exp()).sum()
-
         cur_target_count = (self.target_points_num - self.init_points_num) / (self.densify_params.densify_until - self.densify_params.densify_from) * (epoch-self.densify_params.densify_from)+self.init_points_num
-        budget=min(max(int(cur_target_count-xyz.shape[-1]),1)+prune_num,xyz.shape[-1])
 
         score=self.get_score(xyz,scale,rot,sh_0,sh_rest,opacity)
-        densify_index = torch.multinomial(score, budget, replacement=False)
+        densify_index = self._sample_parents(score, cur_target_count, scale, opacity, epoch)
         clone_index=densify_index[(scale[:,densify_index].exp().max(dim=0).values <= self.percent_dense*self.screen_extent)]
         split_index=densify_index[(scale[:,densify_index].exp().max(dim=0).values > self.percent_dense*self.screen_extent)]
 
         #split
-        stds=scale[...,split_index].exp()
-        means=torch.zeros((3,stds.size(-1)),device="cuda")
-        samples = torch.normal(mean=means, std=stds).unsqueeze(0)
-        transform_matrix=wrapper.CreateTransformMatrix.call_fused(torch.ones_like(scale[...,split_index]),torch.nn.functional.normalize(rot[...,split_index],dim=0))
-        transform_matrix=transform_matrix[:3,:3]
-        shift=(samples.permute(2,0,1))@transform_matrix.permute(2,0,1)
-        shift=shift.permute(1,2,0).squeeze(0)
-        
-        split_xyz=xyz[...,split_index]+shift
+        split_xyz = xyz[..., split_index]
+        if split_index.numel():
+            stds = scale[..., split_index].exp()
+            means = torch.zeros(stds.shape, device=stds.device)
+            samples = torch.normal(mean=means, std=stds).unsqueeze(0)
+            transform = wrapper.CreateTransformMatrix.call_fused(
+                torch.ones_like(stds), torch.nn.functional.normalize(rot[..., split_index], dim=0))
+            shift = samples.permute(2, 0, 1) @ transform[:3, :3].permute(2, 0, 1)
+            split_xyz = split_xyz + shift.permute(1, 2, 0).squeeze(0)
         clone_xyz=xyz[...,clone_index]
         append_xyz=torch.cat((split_xyz,clone_xyz),dim=-1)
         
