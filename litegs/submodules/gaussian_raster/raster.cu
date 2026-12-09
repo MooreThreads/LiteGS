@@ -15,6 +15,8 @@
 namespace cg = cooperative_groups;
 
 #include <ATen/core/TensorAccessor.h>
+#include <c10/cuda/CUDAException.h>
+#include <c10/cuda/CUDAStream.h>
 
 #include "cuda_errchk.h"
 #include "raster.h"
@@ -302,7 +304,6 @@ __global__ void raster_forward_kernel(
     int tile_id = blockIdx.x * blockDim.y + threadIdx.y + 1;// +1, tile_id 0 is invalid
     if (specific_tiles.size(1) != 0)
     {
-        tile_id = specific_tiles[batch_id][blockIdx.x * blockDim.y + threadIdx.y];
         if (blockIdx.x * blockDim.y + threadIdx.y < specific_tiles.size(1))
         {
             tile_id = specific_tiles[batch_id][blockIdx.x * blockDim.y + threadIdx.y];
@@ -711,6 +712,13 @@ struct BackwardRegisterBuffer
     half2 b;
     half2 t;
     half2 alpha;
+
+    __device__ void composite(const RGBA16x2& color, half2 pixel_alpha)
+    {
+        r += pixel_alpha * (color.r - r);
+        g += pixel_alpha * (color.g - g);
+        b += pixel_alpha * (color.b - b);
+    }
 };
 
 
@@ -726,7 +734,22 @@ __device__ __forceinline__ float projected_opacity_score(const RGBA16x2& color, 
     return (opacity * opacity) * (x * x + y * y);
 }
 
-template <int tile_size_y, int tile_size_x,bool enable_statistic, bool enable_trans_grad, bool enable_depth_grad, bool collect_pruning_score>
+__device__ __forceinline__ float rgb_leave_one_out_score(
+    const RGBA16x2& color, const BackwardRegisterBuffer& suffix, half2 alpha)
+{
+    const half2 r = (color.r - suffix.r) * suffix.t;
+    const half2 g = (color.g - suffix.g) * suffix.t;
+    const half2 b = (color.b - suffix.b) * suffix.t;
+    const float rx = __half2float(r.x), ry = __half2float(r.y);
+    const float gx = __half2float(g.x), gy = __half2float(g.y);
+    const float bx = __half2float(b.x), by = __half2float(b.y);
+    const float ax = __half2float(alpha.x), ay = __half2float(alpha.y);
+    return ax * ax * (rx * rx + gx * gx + bx * bx) + ay * ay * (ry * ry + gy * gy + by * by);
+}
+
+enum class RasterScore { None, ProjectedOpacity, RgbTiles };
+
+template <int tile_size_y, int tile_size_x,bool enable_statistic, bool enable_trans_grad, bool enable_depth_grad, RasterScore score_mode>
 __global__ void raster_backward_kernel(
     const torch::PackedTensorAccessor32<int32_t, 2, torch::RestrictPtrTraits> sorted_points,    //[batch,tile]  p.s. tile_id 0 is invalid!
     const torch::PackedTensorAccessor32<int32_t, 2, torch::RestrictPtrTraits> start_index,    //[batch,tile]  p.s. tile_id 0 is invalid!
@@ -756,7 +779,6 @@ __global__ void raster_backward_kernel(
     int tile_id = blockIdx.x * blockDim.y + threadIdx.y + 1;// +1, tile_id 0 is invalid
     if (specific_tiles.size(1) != 0)
     {
-        tile_id = specific_tiles[batch_id][blockIdx.x * blockDim.y + threadIdx.y];
         if (blockIdx.x * blockDim.y + threadIdx.y < specific_tiles.size(1))
         {
             tile_id = specific_tiles[batch_id][blockIdx.x * blockDim.y + threadIdx.y];
@@ -767,12 +789,19 @@ __global__ void raster_backward_kernel(
         }
     }
     packed_params += batch_id * pointsnum;
-    packed_grad += batch_id * pointsnum;
+    if constexpr (score_mode != RasterScore::RgbTiles)
+        packed_grad += batch_id * pointsnum;
 
-    if (tile_id != 0 && tile_id < start_index.size(1) - 1)
+    if (tile_id > 0 && tile_id < start_index.size(1) - 1)
     {
 
         int start_index_in_tile = start_index[batch_id][tile_id];
+        if constexpr (score_mode == RasterScore::RgbTiles)
+        {
+            // An empty tile can mark the end of its predecessor at the next tile's first slot.
+            if (start_index_in_tile >= start_index[batch_id][tile_id + 1])
+                return;
+        }
         int index_in_tile = 0;
         const int pixel_x = ((tile_id - 1) % tiles_num_x) * tile_size_x + threadIdx.x % tile_size_x;
         const int pixel_y = ((tile_id - 1) / tiles_num_x) * tile_size_y + threadIdx.x / tile_size_x * PIXELS_PER_THREAD * VECTOR_SIZE;
@@ -797,18 +826,14 @@ __global__ void raster_backward_kernel(
                         half2(d_trans_img[batch_id][0][pixel_y + 2 * i][pixel_x], d_trans_img[batch_id][0][pixel_y + 2 * i + 1][pixel_x]);
                 }
 
-                shared_img_grad[0][i][threadIdx.y * blockDim.x + threadIdx.x] = half2(
-                    d_img[batch_id][0][pixel_y + 2 * i][pixel_x],
-                    d_img[batch_id][0][pixel_y + 2 * i + 1][pixel_x]
-                );
-                shared_img_grad[1][i][threadIdx.y * blockDim.x + threadIdx.x] = half2(
-                    d_img[batch_id][1][pixel_y + 2 * i][pixel_x],
-                    d_img[batch_id][1][pixel_y + 2 * i + 1][pixel_x]
-                );
-                shared_img_grad[2][i][threadIdx.y * blockDim.x + threadIdx.x] = half2(
-                    d_img[batch_id][2][pixel_y + 2 * i][pixel_x],
-                    d_img[batch_id][2][pixel_y + 2 * i + 1][pixel_x]
-                );
+                if constexpr (score_mode != RasterScore::RgbTiles)
+                {
+                    #pragma unroll
+                    for (int channel = 0; channel < 3; ++channel)
+                        shared_img_grad[channel][i][threadIdx.y * blockDim.x + threadIdx.x] = half2(
+                            d_img[batch_id][channel][pixel_y + 2 * i][pixel_x],
+                            d_img[batch_id][channel][pixel_y + 2 * i + 1][pixel_x]);
+                }
                 if (enable_trans_grad)
                 {
                     shared_img_grad[3][i][threadIdx.y * blockDim.x + threadIdx.x] = half2(
@@ -888,6 +913,12 @@ __global__ void raster_backward_kernel(
                         reinterpret_cast<unsigned int*>(&G)[0] &= valid_mask;
 
                         reg_buffer[i].t = __hmin2(half2(SCALER, SCALER), reg_buffer[i].t * h2rcp(half2(1.0f,1.0f) - alpha));//0-2^(-10)
+                        if constexpr (score_mode == RasterScore::RgbTiles)
+                        {
+                            score += rgb_leave_one_out_score(point_color_x2, reg_buffer[i], alpha);
+                            reg_buffer[i].composite(point_color_x2, alpha);
+                            continue;
+                        }
                         grad_r += alpha * reg_buffer[i].t * shared_img_grad[0][i][threadIdx.y * blockDim.x + threadIdx.x];
                         grad_g += alpha * reg_buffer[i].t * shared_img_grad[1][i][threadIdx.y * blockDim.x + threadIdx.x];
                         grad_b += alpha * reg_buffer[i].t * shared_img_grad[2][i][threadIdx.y * blockDim.x + threadIdx.x];
@@ -897,11 +928,9 @@ __global__ void raster_backward_kernel(
                         d_alpha += (point_color_x2.r - reg_buffer[i].r) * reg_buffer[i].t * shared_img_grad[0][i][threadIdx.y * blockDim.x + threadIdx.x];
                         d_alpha += (point_color_x2.g - reg_buffer[i].g) * reg_buffer[i].t * shared_img_grad[1][i][threadIdx.y * blockDim.x + threadIdx.x];
                         d_alpha += (point_color_x2.b - reg_buffer[i].b) * reg_buffer[i].t * shared_img_grad[2][i][threadIdx.y * blockDim.x + threadIdx.x];
-                        if constexpr (collect_pruning_score)
+                        if constexpr (score_mode == RasterScore::ProjectedOpacity)
                             score += projected_opacity_score(point_color_x2, reg_buffer[i]);
-                        reg_buffer[i].r += alpha * (point_color_x2.r - reg_buffer[i].r);//0-256
-                        reg_buffer[i].g += alpha * (point_color_x2.g - reg_buffer[i].g);
-                        reg_buffer[i].b += alpha * (point_color_x2.b - reg_buffer[i].b);
+                        reg_buffer[i].composite(point_color_x2, alpha);
                         if (enable_trans_grad)
                         {
                             d_alpha -= shared_trans_grad_buffer[i][threadIdx.y * blockDim.x + threadIdx.x] * h2rcp(half2(1.0f, 1.0f) - alpha);
@@ -925,13 +954,20 @@ __global__ void raster_backward_kernel(
                     }
                 }
                 
-                if constexpr (collect_pruning_score)
+                if constexpr (score_mode != RasterScore::None)
                 {
                     score *= INV_SCALER * INV_SCALER;
                     warp_reduce_sum<float, false>(score);
                     if (threadIdx.x == 0)
-                        atomicAdd(&pruning_scores[batch_id * pointsnum + point_id], score);
+                    {
+                        if constexpr (score_mode == RasterScore::RgbTiles)
+                            pruning_scores[batch_id * sorted_points.size(1) + start_index_in_tile + index_in_tile] = score;
+                        else
+                            atomicAdd(&pruning_scores[batch_id * pointsnum + point_id], score);
+                    }
                 }
+                if constexpr (score_mode == RasterScore::RgbTiles)
+                    continue;
 
                 PackedGrad* grad_addr = packed_grad + point_id;
                 //unsigned mask = __ballot_sync(0xffffffff, grad_opacity!=0);
@@ -1043,7 +1079,7 @@ err_square_sum.packed_accessor32<float, 3, torch::RestrictPtrTraits >(),\
 tilesnum_x, img_h, img_w, packed_params.size(1), score_data
 
 #define LAUNCH_RASTER_BACKWARD_KERNEL(TILE_H, TILE_W, STATISTIC, TRANS, DEPTH) \
-    raster_backward_kernel<TILE_H, TILE_W, STATISTIC, TRANS, DEPTH, collect_pruning_score><<<Block3d, Thread3d>>> (RASTER_BACKWARD_PARAMS);
+    raster_backward_kernel<TILE_H, TILE_W, STATISTIC, TRANS, DEPTH, collect_pruning_score ? RasterScore::ProjectedOpacity : RasterScore::None><<<Block3d, Thread3d>>> (RASTER_BACKWARD_PARAMS);
 
 #define DISPATCH_RASTER_BACKWARD_KERNEL(STATISTIC, TRANS, DEPTH) \
     if (tile_h == 8 && tile_w == 16) { \
@@ -1190,3 +1226,66 @@ std::vector<at::Tensor> rasterize_backward(
 
 template decltype(rasterize_backward<false>) rasterize_backward<false>;
 template decltype(rasterize_backward<true>) rasterize_backward<true>;
+
+template <typename T, size_t N>
+static torch::PackedTensorAccessor32<T, N, torch::RestrictPtrTraits> empty_raster_accessor()
+{
+    const int32_t shape[N] = {};
+    return {nullptr, shape, shape};
+}
+
+at::Tensor rasterize_rgb_score(
+    at::Tensor sorted_points, at::Tensor start_index, at::Tensor packed_params,
+    std::optional<at::Tensor> specific_tiles, at::Tensor transmittance, at::Tensor last_contributor,
+    int64_t tile_h, int64_t tile_w)
+{
+    const auto device = packed_params.device();
+    TORCH_CHECK(packed_params.is_cuda() && sorted_points.device() == device && start_index.device() == device
+                && transmittance.device() == device && last_contributor.device() == device
+                && (!specific_tiles || specific_tiles->device() == device), "RGB scoring requires forward buffers on the same GPU");
+    at::DeviceGuard guard(device);
+    TORCH_CHECK(packed_params.dim() == 3 && packed_params.size(2) == sizeof(PackedParams) / sizeof(float)
+                && packed_params.is_contiguous(), "Expected contiguous packed raster parameters");
+    const auto batch = packed_params.size(0);
+    TORCH_CHECK(transmittance.dim() == 4 && transmittance.size(0) == batch && transmittance.size(1) == 1
+                && transmittance.sizes() == last_contributor.sizes(), "Expected matching padded transmittance and contributor images");
+    TORCH_CHECK((tile_h == 8 && tile_w == 8) || (tile_w == 16 && (tile_h == 8 || tile_h == 12 || tile_h == 16)),
+                "Unsupported RGB scoring tile size");
+    const int height = transmittance.size(2), width = transmittance.size(3);
+    TORCH_CHECK(height % tile_h == 0 && width % tile_w == 0, "Expected forward images padded to the tile size");
+    const int tiles_x = width / tile_w;
+    const int64_t tile_count = tiles_x * (height / tile_h);
+    TORCH_CHECK(sorted_points.dim() == 2 && sorted_points.size(0) == batch && start_index.dim() == 2
+                && start_index.size(0) == batch && start_index.size(1) == tile_count + 2
+                && (!specific_tiles || (specific_tiles->dim() == 2 && specific_tiles->size(0) == batch)),
+                "Expected binning tables for the same views and tile grid");
+
+    auto scores = torch::zeros(sorted_points.sizes(), packed_params.options().requires_grad(false));
+    const auto tile_order = specific_tiles ? specific_tiles->packed_accessor32<int32_t, 2, torch::RestrictPtrTraits>()
+                                           : empty_raster_accessor<int32_t, 2>();
+    const int64_t num_tiles = specific_tiles ? specific_tiles->size(1) : tile_count;
+    if (scores.numel() == 0 || packed_params.size(1) == 0 || num_tiles == 0)
+        return scores;
+
+    // The RGB specialization reads only forward buffers and writes one value per binning-table slot.
+    const auto no_image_grad = empty_raster_accessor<float, 4>();
+    const auto no_statistics = empty_raster_accessor<float, 3>();
+    const dim3 threads(32, 4), blocks((num_tiles + 3) / 4, batch);
+    const auto stream = c10::cuda::getCurrentCUDAStream();
+#define LAUNCH_RGB_SCORE(H, W) \
+    raster_backward_kernel<H, W, false, false, false, RasterScore::RgbTiles><<<blocks, threads, 0, stream>>>( \
+        sorted_points.packed_accessor32<int32_t, 2, torch::RestrictPtrTraits>(), \
+        start_index.packed_accessor32<int32_t, 2, torch::RestrictPtrTraits>(), \
+        reinterpret_cast<const PackedParams*>(packed_params.data_ptr<float>()), tile_order, \
+        transmittance.packed_accessor32<float, 4, torch::RestrictPtrTraits>(), \
+        last_contributor.packed_accessor32<short, 4, torch::RestrictPtrTraits>(), \
+        no_image_grad, no_image_grad, no_image_grad, nullptr, no_statistics, no_statistics, \
+        tiles_x, height, width, packed_params.size(1), scores.data_ptr<float>())
+    if (tile_w == 8)       { LAUNCH_RGB_SCORE(8, 8); }
+    else if (tile_h == 8)  { LAUNCH_RGB_SCORE(8, 16); }
+    else if (tile_h == 12) { LAUNCH_RGB_SCORE(12, 16); }
+    else                   { LAUNCH_RGB_SCORE(16, 16); }
+#undef LAUNCH_RGB_SCORE
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
+    return scores;
+}

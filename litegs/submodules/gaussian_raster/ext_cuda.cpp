@@ -16,6 +16,7 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
 	m.def("rasterize_forward_packed", &rasterize_forward_packed);
 	m.def("rasterize_backward", &rasterize_backward<false>);
 	m.def("rasterize_backward_with_pruning_score", &rasterize_backward<true>);
+	m.def("rasterize_rgb_score", &rasterize_rgb_score);
 	m.def("jacobianRayspace", &jacobianRayspace);
 	m.def("createTransformMatrix_forward", &createTransformMatrix_forward);
 	m.def("createTransformMatrix_backward", &createTransformMatrix_backward);

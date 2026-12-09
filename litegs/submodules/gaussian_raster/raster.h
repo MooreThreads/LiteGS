@@ -1,5 +1,10 @@
 #pragma once
 #include <torch/extension.h>
+at::Tensor rasterize_rgb_score(
+    at::Tensor sorted_points, at::Tensor start_index, at::Tensor packed_params,
+    std::optional<at::Tensor> specific_tiles, at::Tensor transmittance, at::Tensor last_contributor,
+    int64_t tile_h, int64_t tile_w);
+
 std::vector<at::Tensor> rasterize_forward(
     at::Tensor sorted_points,
     at::Tensor start_index,
