@@ -35,8 +35,12 @@ if __name__ == "__main__":
 
     cameras_info:dict[int,litegs.data.CameraInfo]=None
     camera_frames:list[litegs.data.ImageFrame]=None
-    cameras_info,camera_frames,init_xyz,init_color=litegs.io_manager.load_colmap_result(lp.source_path,lp.images)#lp.sh_degree,lp.resolution
-
+    if dp.tailor:
+        from litegs.training.tailor.colmap_observations import ObservationScene
+        scene = ObservationScene(lp.source_path, lp.images)
+        cameras_info, camera_frames = scene.cameras, scene.frames
+    else:
+        cameras_info, camera_frames, _, _ = litegs.io_manager.load_colmap_result(lp.source_path, lp.images)
 
     if args.save_image:
         try:

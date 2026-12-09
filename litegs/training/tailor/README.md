@@ -2,15 +2,16 @@
 
 With `--tailor`, LiteGS uses the training views to decide how many Gaussians to keep.
 Run the examples from the repository root. Set `SCENE` to the undistorted COLMAP
-scene and `IMAGES` to its image folder (e.g. `images_2` for Bonsai). These commands
-expect `PINHOLE` cameras, registered images and point tracks (`points3D.bin` or
-`points3D.txt`) in `sparse/0`.
+scene and `IMAGES` to its image folder (e.g. `images_2` for Bonsai). Tailored
+training and evaluation accept registered images with `PINHOLE`, `SIMPLE_PINHOLE`,
+`SIMPLE_RADIAL` or `RADIAL` camera records. Training also needs point tracks
+(`points3D.bin` or `points3D.txt`) in `sparse/0`.
 
 ## Train and evaluate
 
 ```bash
 python example_train.py -s "$SCENE" -i "$IMAGES" -m runs/model --eval --tailor
-python example_metrics.py -s "$SCENE" -i "$IMAGES" -m runs/model --eval
+python example_metrics.py -s "$SCENE" -i "$IMAGES" -m runs/model --eval --tailor
 ```
 
 `--eval` reserves test views. The `Coverage finish` line gives the final Gaussian
