@@ -11,7 +11,7 @@ if __name__ == "__main__":
 if torch.cuda.is_available():
     import litegs_fused
     from litegs import render
-    from litegs.render.pruning_score import PruningScore
+    from litegs.training.tailor.pruning_score import PruningScore
     from litegs.utils.wrapper import GaussiansRasterFunc
 
 

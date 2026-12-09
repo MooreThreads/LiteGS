@@ -7,7 +7,7 @@ import numpy as np
 
 
 # Import the NumPy module directly so these geometry tests also run without the GPU renderer.
-module = Path(__file__).resolve().parents[1] / "litegs/training/view_coverage.py"
+module = Path(__file__).resolve().parents[1] / "litegs/training/tailor/view_coverage.py"
 compute_coverage = runpy.run_path(str(module))["compute_coverage"]
 
 

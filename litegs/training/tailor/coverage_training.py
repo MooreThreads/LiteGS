@@ -8,14 +8,14 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader
 
-from ..arguments import DensifyParams
-from ..io_manager.colmap import load_pointcloud
-from ..io_manager.colmap_observations import ObservationScene
-from ..render.pruning_score import PruningScore
-from ..render.rgb_score import score_training_views
-from ..scene import cluster, create_gaussians
-from ..utils.statistic_helper import StatisticsHelperInst
+from ...arguments import DensifyParams
+from ...io_manager.colmap import load_pointcloud
+from ...scene import cluster, create_gaussians
+from ...utils.statistic_helper import StatisticsHelperInst
 from .budgeted_growth import BudgetedGrowthController, make_growth_optimizer
+from .colmap_observations import ObservationScene
+from .pruning_score import PruningScore
+from .rgb_score import score_training_views
 from .view_coverage import compute_coverage
 
 

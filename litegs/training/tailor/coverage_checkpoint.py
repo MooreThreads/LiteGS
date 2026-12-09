@@ -11,9 +11,9 @@ from tempfile import NamedTemporaryFile
 import numpy as np
 import torch
 
-from ..utils.statistic_helper import StatisticsHelperInst
-from ..io_manager.ply import save_ply
-from ..scene.cluster import uncluster
+from ...io_manager.ply import save_ply
+from ...scene.cluster import uncluster
+from ...utils.statistic_helper import StatisticsHelperInst
 from .budgeted_growth import make_growth_optimizer
 from .view_coverage import TrainingCoverage
 

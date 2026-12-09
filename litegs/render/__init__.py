@@ -9,7 +9,7 @@ from .. import arguments
 from .. import scene
 
 if typing.TYPE_CHECKING:
-    from .pruning_score import PruningScore
+    from ..training.tailor.pruning_score import PruningScore
 
 def render_preprocess(cluster_origin:torch.Tensor|None,cluster_extend:torch.Tensor|None,frustumplane:torch.Tensor,view_matrix:torch.Tensor,
                       xyz:torch.Tensor,scale:torch.Tensor,rot:torch.Tensor,sh_0:torch.Tensor,sh_rest:torch.Tensor,opacity:torch.Tensor,

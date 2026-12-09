@@ -15,13 +15,13 @@ if __name__ == "__main__":
 if torch.cuda.is_available():
     from litegs import data, render
     from litegs.arguments import OptimizationParams, PipelineParams
-    from litegs.render import rgb_score
-    from litegs.training.budgeted_growth import BudgetedGrowthController, make_growth_optimizer
-    from litegs.training.primitive_selection import select_primitives
+    from litegs.training.tailor import rgb_score
+    from litegs.training.tailor.budgeted_growth import BudgetedGrowthController, make_growth_optimizer
+    from litegs.training.tailor.primitive_selection import select_primitives
     from litegs.utils.statistic_helper import StatisticsHelperInst as stats
 else:
     # LiteGS eagerly initializes its renderer. The retention rule itself also works on CPU.
-    select_primitives = runpy.run_path(str(ROOT / "litegs/training/primitive_selection.py"))["select_primitives"]
+    select_primitives = runpy.run_path(str(ROOT / "litegs/training/tailor/primitive_selection.py"))["select_primitives"]
 
 
 class SelectionRuleTest(unittest.TestCase):

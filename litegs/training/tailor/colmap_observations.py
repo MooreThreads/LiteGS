@@ -6,8 +6,8 @@ from typing import NamedTuple
 
 import numpy as np
 
-from ..data import ImageFrame, PinHoleCameraInfo
-from .colmap import Camera, __read_intrinsics_binary as _read_binary_cameras
+from ...data import ImageFrame, PinHoleCameraInfo
+from ...io_manager.colmap import Camera, __read_intrinsics_binary as _read_binary_cameras
 
 
 class ViewObservations(NamedTuple):

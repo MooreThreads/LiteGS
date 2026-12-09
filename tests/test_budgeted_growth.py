@@ -9,7 +9,7 @@ if __name__ == "__main__":
 
 if torch.cuda.is_available():
     from litegs.arguments import DensifyParams, OptimizationParams, PipelineParams
-    from litegs.training.budgeted_growth import BudgetedGrowthController, _weighted_sample, make_growth_optimizer
+    from litegs.training.tailor.budgeted_growth import BudgetedGrowthController, _weighted_sample, make_growth_optimizer
     from litegs.training.optimizer import get_optimizer
     from litegs.utils.statistic_helper import StatisticsHelperInst
 

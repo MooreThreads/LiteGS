@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, NamedTuple
 import numpy as np
 
 if TYPE_CHECKING:
-    from ..io_manager.colmap_observations import TrainingObservations
+    from .colmap_observations import TrainingObservations
 
 
 _VOXEL_WIDTH_FACTOR = 0.02

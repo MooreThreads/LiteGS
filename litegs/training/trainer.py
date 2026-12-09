@@ -28,7 +28,7 @@ def start(lp:arguments.ModelParams,op:arguments.OptimizationParams,pp:arguments.
     
     coverage = None
     if getattr(dp, "tailor", False):
-        from .coverage_training import CoverageTraining
+        from .tailor.coverage_training import CoverageTraining
         coverage = CoverageTraining(lp, op, pp, dp, save_checkpoint, start_checkpoint)
     load_scene = coverage.load_scene if coverage else io_manager.load_colmap_result
     cameras_info,camera_frames,init_xyz,init_color=load_scene(lp.source_path,lp.images)

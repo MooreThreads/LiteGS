@@ -9,7 +9,7 @@ if __name__ == "__main__":
 
 if torch.cuda.is_available():
     import litegs_fused
-    from litegs.render.rgb_score import rgb_score_tiles
+    from litegs.training.tailor.rgb_score import rgb_score_tiles
 
 
 def raster_forward(colors, opacities, tile, *, image_size=None, centers=None, precision=None,

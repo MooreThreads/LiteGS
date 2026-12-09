@@ -94,6 +94,8 @@ Begin training with the following command:
 
 `./example_train.py --sh_degree 3 -s DATA_SOURCE -i IMAGE_FOLDER -m OUTPUT_PATH`
 
+If you're unsure how many Gaussians your scene needs, use the experimental `--tailor` flag to estimate a budget from scene's content. It also makes trying different model sizes easier: [tailoring guide](litegs/training/tailor/README.md).
+
 ## Faster
 
 The training results of LiteGS using the Mip-NeRF 360 dataset on an RTX 3090 are presented below. The training and evaluation command used is:

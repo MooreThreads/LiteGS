@@ -3,8 +3,8 @@ import math
 import litegs_fused
 import torch
 
-from ..scene import cluster
-from . import _project_and_bin, render_preprocess
+from ...render import _project_and_bin, render_preprocess
+from ...scene import cluster
 
 
 @torch.no_grad()

@@ -5,11 +5,11 @@ import math
 
 import torch
 
-from ..arguments import DensifyParams
-from ..scene import cluster
-from ..utils.statistic_helper import StatisticsHelperInst
-from .densify import DensityControllerTamingGS
-from .optimizer import get_optimizer
+from ...arguments import DensifyParams
+from ...scene import cluster
+from ...utils.statistic_helper import StatisticsHelperInst
+from ..densify import DensityControllerTamingGS
+from ..optimizer import get_optimizer
 from .primitive_selection import select_primitives
 
 

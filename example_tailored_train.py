@@ -3,7 +3,7 @@
 from argparse import ArgumentParser, ArgumentTypeError
 
 from litegs import arguments, config, training
-from litegs.training.coverage_checkpoint import checkpoint_defaults
+from litegs.training.tailor.coverage_checkpoint import checkpoint_defaults
 
 
 def checkpoint_epoch(value):

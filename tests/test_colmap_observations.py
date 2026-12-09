@@ -15,7 +15,7 @@ if __name__ == "__main__":
 
 from litegs.io_manager import load_colmap_result
 from litegs.io_manager.colmap import load_pointcloud
-from litegs.io_manager.colmap_observations import ObservationScene
+from litegs.training.tailor.colmap_observations import ObservationScene
 
 
 BIG_ID = 2**40 + 13
