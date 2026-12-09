@@ -192,9 +192,12 @@ def start(lp:arguments.ModelParams,op:arguments.OptimizationParams,pp:arguments.
                             view_matrix,proj_matrix,viewproj_matrix,frustumplane=utils.wrapper.CreateViewProj.apply(extr,intr,gt_image.shape[2],gt_image.shape[3],0.01,5000)
 
                         #cluster culling
-                        visible_chunkid,culled_xyz,culled_scale,culled_rot,culled_color,culled_opacity=render.render_preprocess(cluster_origin,cluster_extend,frustumplane,view_matrix,xyz,scale,rot,sh_0,sh_rest,opacity,op,pp,actived_sh_degree)
-                        img,transmitance,depth,normal,primitive_visible=render.render(view_matrix,proj_matrix,culled_xyz,culled_scale,culled_rot,culled_color,culled_opacity,
-                                                                    actived_sh_degree,gt_image.shape[2:],pp)
+                        _, count, *culled = render.render_preprocess(
+                            _cluster_origin, _cluster_extend, frustumplane, view_matrix,
+                            xyz, scale, rot, sh_0, sh_rest, opacity, None, None, pp, actived_sh_degree)
+                        valid_length = count * pp.cluster_size if count is not None else None
+                        img, *_ = render.render(view_matrix, proj_matrix, *culled, valid_length, None, None,
+                                                actived_sh_degree, gt_image.shape[2:], pp)
                         psnr_list.append(psnr_metrics(img,gt_image).unsqueeze(0))
                     tqdm.write("\n[EPOCH {}] {} Evaluating: PSNR {}".format(epoch,name,torch.concat(psnr_list,dim=0).mean()))
 
