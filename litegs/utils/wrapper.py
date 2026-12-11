@@ -457,7 +457,8 @@ class GaussiansRasterFunc(torch.autograd.Function):
         tile_h:int,
         tile_w:int,
         enable_transmitance:bool=False,
-        enable_depth:bool=False
+        enable_depth:bool=False,
+        pruning_score=None
     ):
    
         img,transmitance,depth,lst_contributor,packed_params,fragment_count,fragment_weight=litegs_fused.rasterize_forward(sorted_pointId,tile_start_index,
@@ -469,6 +470,8 @@ class GaussiansRasterFunc(torch.autograd.Function):
         ctx.save_for_backward(sorted_pointId,tile_start_index,transmitance,lst_contributor,packed_params,tiles,fragment_count,fragment_weight)
         ctx.arg_tile_size=(tile_h,tile_w)
         ctx.img_hw=(img_h,img_w)
+        ctx.rasterize_backward = (litegs_fused.rasterize_backward if pruning_score is None
+                                  else pruning_score.rasterize_backward)
 
         if enable_depth==False:
             depth=None
@@ -489,7 +492,7 @@ class GaussiansRasterFunc(torch.autograd.Function):
 
         grad_rgb_image_max=grad_rgb_image.abs().max()
         grad_rgb_image=grad_rgb_image/grad_rgb_image_max
-        grad_ndc,grad_cov2d_inv,grad_color,grad_opacities,_,grad_o_square=litegs_fused.rasterize_backward(sorted_pointId,tile_start_index,packed_params,tiles,
+        grad_ndc,grad_cov2d_inv,grad_color,grad_opacities,_,grad_o_square=ctx.rasterize_backward(sorted_pointId,tile_start_index,packed_params,tiles,
                                                                                           transmitance,lst_contributor,
                                                                                           grad_rgb_image,grad_transmitance_image,grad_depth_image,grad_rgb_image_max,
                                                                                           img_h,img_w,tile_h,tile_w,StatisticsHelperInst.bStart)
@@ -512,6 +515,7 @@ class GaussiansRasterFunc(torch.autograd.Function):
             grad_cov2d_inv,
             grad_color,
             grad_opacities,
+            None,
             None,
             None,
             None,
@@ -718,7 +722,7 @@ class Binning(BaseWrapper):
     def __binning_fused(
         ndc:torch.Tensor,view_depth:torch.Tensor,inv_cov2d:torch.Tensor,opacity:torch.Tensor,
         valid_length:torch.Tensor|None,feedback_binning_allocate_size:torch.Tensor|None,idx_tensor:torch.Tensor|None,
-        img_pixel_shape:tuple[int,int],tile_size:tuple[int,int]
+        img_pixel_shape:tuple[int,int],tile_size:tuple[int,int], *, collect_statistics:bool=True
     ):
         
         img_tile_shape=(int(math.ceil(img_pixel_shape[0]/float(tile_size[0]))),int(math.ceil(img_pixel_shape[1]/float(tile_size[1]))))
@@ -732,7 +736,7 @@ class Binning(BaseWrapper):
         b_visible=(allocate_size!=0)
 
         #allocate
-        if StatisticsHelperInst.bStart:
+        if collect_statistics and StatisticsHelperInst.bStart:
             StatisticsHelperInst.update_visible_count(b_visible)
 
         #sort by depth

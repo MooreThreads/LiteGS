@@ -92,6 +92,10 @@ class OptimizationParams(ParamGroup):
     def __init__(self, parser):
         super().__init__(parser, "Optimization Parameters")
 
+class _DefaultPrimitiveTarget(int):
+    """Keep the numeric LiteGS default distinguishable from an explicit fixed budget."""
+
+
 class DensifyParams(ParamGroup):
     densification_interval = 5
     densify_from = 3
@@ -100,6 +104,19 @@ class DensifyParams(ParamGroup):
     opacity_reset_mode='decay'#'decay','reset'
     prune_mode='weight'#'weight','threshold'
     target_primitives=1000000
+    tailor = False
+    tailor_threshold_scale = 1.0
+    seed = 4114
+
+    @classmethod
+    def get_class_default_obj(cls):
+        params = super().get_class_default_obj()
+        params.target_primitives = _DefaultPrimitiveTarget(cls.target_primitives)
+        return params
+
+    @classmethod
+    def has_fixed_target(cls, params):
+        return not isinstance(params.target_primitives, _DefaultPrimitiveTarget)
     
 
 
@@ -110,4 +127,3 @@ class DensifyParams(ParamGroup):
     percent_dense = 0.01
     def __init__(self, parser):
         super().__init__(parser, "Densify Parameters")
-        

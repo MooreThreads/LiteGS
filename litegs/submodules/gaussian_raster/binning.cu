@@ -156,9 +156,18 @@ template<int TileSizeY, int TileSizeX>
     if (pred_allocate_size <= 0)//sync
     {
         int temp = 0;
+        bool all_empty = view_num > 0;
         for (int i = 0; i < view_num; i++)
         {
-            cudaMemcpy(&temp, offset.data_ptr<int>() + (i * points_num) + (points_num - 1), sizeof(int), cudaMemcpyDeviceToHost);
+            auto status = cudaMemcpy(&temp, offset.data_ptr<int>() + (i * points_num) + (points_num - 1), sizeof(int), cudaMemcpyDeviceToHost);
+            TORCH_CHECK(status == cudaSuccess, cudaGetErrorString(status));
+            all_empty = all_empty && temp == 0;
+        }
+        if (all_empty)
+        {
+            // Tile zero is invalid. A single sentinel lets tileRange represent a blank view.
+            auto empty_tiles = torch::zeros({view_num, 1}, offset.options());
+            return {empty_tiles, torch::zeros_like(empty_tiles)};
         }
         if (temp > pred_allocate_size)
         {
